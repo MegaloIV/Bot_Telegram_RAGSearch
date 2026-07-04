@@ -1,0 +1,25 @@
+# Servidor web
+fastapi~=0.115
+uvicorn~=0.34
+python-multipart~=0.0.20
+
+# Configuración
+pydantic-settings~=2.7
+
+# Extracción de texto
+pymupdf~=1.25
+python-docx~=1.1
+
+# Embeddings locales
+# NOTA (GPU en Windows): para usar GPU NVIDIA instala torch con CUDA ANTES
+# del resto de dependencias (ver README):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+# Sin GPU, el torch por defecto (CPU) funciona igual gracias a la auto-detección.
+torch>=2.2
+sentence-transformers~=3.3
+
+# Base de datos vectorial (Supabase: Postgres + pgvector)
+supabase~=2.11
+
+# LLM de generación
+groq~=0.13

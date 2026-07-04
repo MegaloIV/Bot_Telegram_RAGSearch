@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG Search — Pregunta a los documentos</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root {
+    --bg: #f4f6fb; --panel: #ffffff; --border: #e3e7f0;
+    --text: #1c2333; --muted: #6b7488; --accent: #3454d1; --accent-soft: #e8edfc;
+  }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 14px 24px; display: flex; align-items: center; gap: 10px;
+  }
+  header h1 { font-size: 18px; font-weight: 600; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { flex: 1; display: flex; min-height: 0; }
+
+  /* Sidebar de documentos */
+  aside {
+    width: 300px; background: var(--panel); border-right: 1px solid var(--border);
+    padding: 18px; overflow-y: auto; flex-shrink: 0;
+  }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 12px; }
+  .doc-item, .all-item {
+    display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+    border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1.35;
+  }
+  .doc-item:hover, .all-item:hover { background: var(--accent-soft); }
+  .all-item { font-weight: 600; margin-bottom: 6px; }
+  .doc-item input, .all-item input { margin-top: 3px; accent-color: var(--accent); }
+  .doc-meta { color: var(--muted); font-size: 12px; display: block; }
+  .empty-docs { color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+  /* Chat */
+  .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .messages { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 760px; padding: 12px 16px; border-radius: 14px; font-size: 15px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.bot  { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .msg.bot.notfound { background: #fff8ec; border-color: #f0dcb4; }
+  .sources { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 13px; color: var(--muted); }
+  .sources b { color: var(--text); }
+  .typing { color: var(--muted); font-style: italic; }
+
+  .composer { padding: 16px 24px; background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 10px; }
+  .composer textarea {
+    flex: 1; resize: none; border: 1px solid var(--border); border-radius: 10px;
+    padding: 11px 14px; font: inherit; font-size: 15px; outline: none; max-height: 120px;
+  }
+  .composer textarea:focus { border-color: var(--accent); }
+  .composer button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 10px;
+    padding: 0 22px; font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  .composer button:disabled { opacity: .5; cursor: default; }
+  @media (max-width: 720px) { aside { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>📚 RAG Search</h1>
+  <span>Pregunta en lenguaje natural sobre los documentos disponibles</span>
+</header>
+<main>
+  <aside>
+    <h2>Buscar en</h2>
+    <label class="all-item">
+      <input type="checkbox" id="allDocs" checked onchange="toggleAll()">
+      <span>🔎 Todos los documentos</span>
+    </label>
+    <div id="docList"></div>
+  </aside>
+  <section class="chat">
+    <div class="messages" id="messages">
+      <div class="msg bot">👋 ¡Hola! Hazme una pregunta sobre los documentos disponibles y te responderé citando el documento y la página de donde saqué la información.</div>
+    </div>
+    <form class="composer" onsubmit="ask(event)">
+      <textarea id="question" rows="1" placeholder="Escribe tu pregunta… (Enter para enviar)" required></textarea>
+      <button id="sendBtn" type="submit">Enviar</button>
+    </form>
+  </section>
+</main>
+<script>
+let docs = [];
+
+async function loadDocs() {
+  try {
+    docs = await (await fetch("/api/documents")).json();
+  } catch { docs = []; }
+  const list = document.getElementById("docList");
+  if (!docs.length) {
+    list.innerHTML = '<p class="empty-docs">No hay documentos disponibles todavía. El administrador debe subirlos primero.</p>';
+    return;
+  }
+  list.innerHTML = docs.map(d => `
+    <label class="doc-item">
+      <input type="checkbox" class="docCheck" value="${d.id}" onchange="onDocCheck()">
+      <span>${escapeHtml(d.filename)}<span class="doc-meta">${d.doc_type} · ${d.num_pages} pág.</span></span>
+    </label>`).join("");
+}
+
+function toggleAll() {
+  if (document.getElementById("allDocs").checked)
+    document.querySelectorAll(".docCheck").forEach(c => c.checked = false);
+}
+function onDocCheck() {
+  const any = [...document.querySelectorAll(".docCheck")].some(c => c.checked);
+  document.getElementById("allDocs").checked = !any;
+}
+function selectedDocIds() {
+  if (document.getElementById("allDocs").checked) return null;
+  return [...document.querySelectorAll(".docCheck:checked")].map(c => c.value);
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+// Render mínimo de Markdown (negrita y saltos de línea) sobre texto ya escapado
+function renderAnswer(text) {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
+
+function addMsg(html, cls) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.innerHTML = html;
+  document.getElementById("messages").appendChild(div);
+  div.scrollIntoView({ behavior: "smooth", block: "end" });
+  return div;
+}
+
+async function ask(event) {
+  event.preventDefault();
+  const input = document.getElementById("question");
+  const question = input.value.trim();
+  if (!question) return;
+
+  const docIds = selectedDocIds();
+  if (docIds !== null && docIds.length === 0) {
+    addMsg("⚠️ Marca al menos un documento en la barra lateral, o activa «Todos los documentos».", "bot notfound");
+    return;
+  }
+
+  addMsg(escapeHtml(question), "user");
+  input.value = "";
+  const btn = document.getElementById("sendBtn");
+  btn.disabled = true;
+  const typing = addMsg('<span class="typing">Buscando en los documentos…</span>', "bot");
+
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, doc_ids: docIds }),
+    });
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    typing.remove();
+    if (!data.found) {
+      addMsg("🤷 No encontré información relevante sobre eso en los documentos seleccionados. Prueba reformular la pregunta.", "bot notfound");
+    } else {
+      const sources = data.sources.map(s => `<b>${escapeHtml(s.doc_name)}</b> — pág. ${s.pages.join(", ")}`).join("<br>");
+      addMsg(renderAnswer(data.answer) + `<div class="sources">📎 Fuentes consultadas:<br>${sources}</div>`, "bot");
+    }
+  } catch {
+    typing.remove();
+    addMsg("❌ Ocurrió un error al procesar tu pregunta. Inténtalo de nuevo.", "bot notfound");
+  } finally {
+    btn.disabled = false;
+    input.focus();
+  }
+}
+
+// Enter envía, Shift+Enter hace salto de línea
+document.getElementById("question").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    document.getElementById("sendBtn").click();
+  }
+});
+
+loadDocs();
+</script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin — RAG Search</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root {
+    --bg: #f4f6fb; --panel: #ffffff; --border: #e3e7f0;
+    --text: #1c2333; --muted: #6b7488; --accent: #3454d1; --danger: #d13434;
+  }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { background: var(--panel); border-bottom: 1px solid var(--border); padding: 14px 24px; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 18px; font-weight: 600; }
+  header a { margin-left: auto; font-size: 14px; color: var(--accent); }
+  .wrap { max-width: 900px; margin: 24px auto; padding: 0 16px; display: grid; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .card h2 { font-size: 15px; margin-bottom: 14px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  input[type=file], input[type=text], textarea {
+    border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 14px;
+  }
+  input[type=text] { width: 100%; margin-bottom: 8px; }
+  textarea { width: 100%; resize: vertical; min-height: 90px; }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  button.danger { background: var(--danger); padding: 5px 12px; font-weight: 500; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  #status { font-size: 14px; margin-top: 10px; min-height: 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .badge { padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .badge.ready { background: #e3f5e9; color: #1d7a3e; }
+  .badge.processing { background: #fff3d6; color: #9a6b00; }
+  .badge.error { background: #fde3e3; color: #b02525; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔐 Panel de administración</h1>
+  <a href="/" target="_blank">Ver interfaz de usuarios →</a>
+</header>
+<div class="wrap">
+
+  <div class="card">
+    <h2>📤 Subir documento (PDF o Word)</h2>
+    <div class="row">
+      <input type="file" id="fileInput" accept=".pdf,.docx">
+      <button id="uploadBtn" onclick="uploadFile()">Subir e indexar</button>
+    </div>
+    <p class="hint">El documento se procesa en segundo plano: extracción por página → chunking → embeddings locales → Supabase. Quedará disponible para todos los usuarios cuando su estado sea <b>ready</b>.</p>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>📝 Agregar nota de texto</h2>
+    <input type="text" id="noteTitle" placeholder="Título (opcional)">
+    <textarea id="noteText" placeholder="Escribe aquí el contenido de la nota (mínimo 20 caracteres)…"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button onclick="uploadNote()">Guardar nota</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>📚 Documentos</h2>
+    <table>
+      <thead><tr><th>Nombre</th><th>Tipo</th><th>Páginas</th><th>Subido</th><th>Estado</th><th></th></tr></thead>
+      <tbody id="docRows"></tbody>
+    </table>
+  </div>
+
+</div>
+<script>
+// Todas las llamadas usan rutas RELATIVAS para heredar el prefijo secreto /admin-xxxx/
+const statusEl = document.getElementById("status");
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function setStatus(msg, ok) {
+  statusEl.textContent = msg;
+  statusEl.style.color = ok ? "#1d7a3e" : "#b02525";
+}
+
+async function refresh() {
+  let docs = [];
+  try { docs = await (await fetch("api/documents")).json(); } catch { return; }
+  const rows = document.getElementById("docRows");
+  if (!docs.length) {
+    rows.innerHTML = '<tr><td colspan="6" style="color:var(--muted)">No hay documentos todavía.</td></tr>';
+    return;
+  }
+  rows.innerHTML = docs.map(d => `
+    <tr>
+      <td>${escapeHtml(d.filename)}</td>
+      <td>${d.doc_type}</td>
+      <td>${d.num_pages}</td>
+      <td>${(d.upload_date || "").slice(0, 16).replace("T", " ")}</td>
+      <td><span class="badge ${d.status}">${d.status}</span></td>
+      <td><button class="danger" onclick="removeDoc('${d.id}', '${escapeHtml(d.filename).replace(/'/g, "\\'")}')">Eliminar</button></td>
+    </tr>`).join("");
+  // Mientras haya documentos procesándose, refrescar automáticamente
+  if (docs.some(d => d.status === "processing")) setTimeout(refresh, 4000);
+}
+
+async function uploadFile() {
+  const input = document.getElementById("fileInput");
+  if (!input.files.length) { setStatus("Selecciona un archivo primero.", false); return; }
+  const form = new FormData();
+  form.append("file", input.files[0]);
+  document.getElementById("uploadBtn").disabled = true;
+  setStatus("Subiendo…", true);
+  try {
+    const res = await fetch("api/upload", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Error");
+    setStatus(`"${data.filename}" subido: indexando en segundo plano…`, true);
+    input.value = "";
+    refresh();
+  } catch (e) {
+    setStatus("Error: " + e.message, false);
+  } finally {
+    document.getElementById("uploadBtn").disabled = false;
+  }
+}
+
+async function uploadNote() {
+  const title = document.getElementById("noteTitle").value.trim();
+  const text = document.getElementById("noteText").value.trim();
+  if (text.length < 20) { alert("La nota debe tener al menos 20 caracteres."); return; }
+  try {
+    const res = await fetch("api/note", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, text }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || "Error");
+    document.getElementById("noteTitle").value = "";
+    document.getElementById("noteText").value = "";
+    refresh();
+  } catch (e) { alert("Error guardando la nota: " + e.message); }
+}
+
+async function removeDoc(id, name) {
+  if (!confirm(`¿Eliminar "${name}" y todos sus fragmentos indexados?`)) return;
+  try {
+    const res = await fetch("api/documents/" + id, { method: "DELETE" });
+    if (!res.ok) throw new Error();
+    refresh();
+  } catch { alert("No se pudo eliminar el documento."); }
+}
+
+refresh();
+</script>
+</body>
+</html>
